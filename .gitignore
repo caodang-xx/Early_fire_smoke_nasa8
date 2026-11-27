@@ -1,0 +1,11 @@
+venv/
+.venv/
+__pycache__/
+*.pyc
+.vscode/
+outputs/temp_uploaded_video.mp4
+outputs/debug_frame50.jpg
+outputs/demo_dashboard.mp4
+outputs/alerts/
+outputs/snapshots/
+# data/uploaded_videos/
