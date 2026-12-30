@@ -1,6 +1,13 @@
 # Hệ Thống Phát Hiện Sớm Khói & Lửa Qua Camera An Ninh (CCTV)
 ## Dự Án Nghiên Cứu Kỹ Thuật: NASA #8 — “Ngọn Lửa Rơi Tự Do” (Free-Falling Flames)
 
+**[Hướng dẫn mở demo trên Streamlit Community Cloud](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy)**
+
+Chọn repo `caodang-xx/Early_fire_smoke_nasa8`, nhánh chứa bản sửa và file `public_demo.py`. Nên dùng Python 3.12. Sau khi deploy, thêm URL do Streamlit cấp vào mục Website của GitHub và README. Để thử tại máy, chạy `streamlit run public_demo.py` sau khi cài requirements.
+
+Demo công khai chỉ chạy dữ liệu mô phỏng và không đọc kho video cá nhân. Giữ `streamlit_app.py` cho môi trường riêng vì có lưu video, ảnh và lịch sử chung. Kiểm tra quyền truy cập dữ liệu trước khi công khai repo. Đây là bản nghiên cứu, chưa được kiểm định làm thiết bị báo cháy.
+
+
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10+-blue.svg)](https://www.python.org/)
 [![OpenCV](https://img.shields.io/badge/OpenCV-4.10+-green.svg)](https://opencv.org/)
 [![PyWavelets](https://img.shields.io/badge/PyWavelets-1.8+-orange.svg)](https://pywavelets.readthedocs.io/)
@@ -17,7 +24,7 @@ Các vụ cháy nhà xưởng, chung cư mini, bãi gửi xe tầng hầm tại 
 Nghiên cứu an toàn cháy trong không gian khép kín của NASA (Spacecraft Fire Safety) là điểm xuất phát khoa học:
 - **Trên Trái Đất ($1g$):** Trọng lực sinh ra lực đẩy nổi đối lưu (Archimedes buoyancy), làm dòng khí nóng tăng tốc bốc lên và tạo thành các cuộn xoáy Taylor-Görtler bứt tách bao quanh ngọn lửa, dẫn tới **hiện tượng bập bùng (flicker)** ở dải tần số đặc trưng **$5 \text{ Hz} - 15 \text{ Hz}$** ($f \approx 1.5 \cdot D^{-0.5}$).
 - **Trong môi trường vi trọng lực NASA ($0g$ / Free-fall):** Lực đẩy nổi biến mất hoàn toàn $\rightarrow$ Ngọn lửa trở thành **hình cầu đứng yên** cháy bằng khuếch tán phân tử thuần túy $\rightarrow$ **Hoàn toàn không có hiện tượng nhấp nháy ($f \approx 0 \text{ Hz}$)**.
-- Sự đối chiếu này khẳng định: **Tần số nhấp nháy $5-15\text{ Hz}$ là "chữ ký vật lý" độc nhất của ngọn lửa Trái Đất**, giúp hệ thống triệt tiêu cảnh báo giả từ các vật thể màu đỏ chuyển động (áo đỏ, đèn xe, biển báo).
+- FFT là một tín hiệu hỗ trợ. Cấu hình mặc định khảo sát 2–10 Hz trong phần phổ khả dụng theo FPS. Đèn chớp và chuyển động khác cũng có thể tạo phổ tương tự.
 
 ---
 
@@ -104,18 +111,20 @@ Kết quả báo cáo sẽ được xuất tự động ra:
 
 ---
 
-## 4. Kết Quả Benchmark Thực Nghiệm
+## 4. Đánh giá trên video có nhãn
 
-| Kịch Bản Đánh Giá | Loại Nguy Cơ | Precision | Recall | Độ Trễ (Latency) | Báo Động Giả (FAR/h) | Tốc Độ (FPS) |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Kịch bản 1: Lửa bập bùng đối lưu Trái Đất (5.5 Hz)** | Cháy thật | **100.0%** | 39.7% | **1.47s** | 0.00 | **56.2 FPS** |
-| **Kịch bản 2: Khói lan tỏa tán xạ (Wavelet)** | Khói thật | **100.0%** | 32.6% | **0.40s** | 0.00 | **61.2 FPS** |
-| **Kịch bản 3: Hard Negative (Áo đỏ + Đèn chớp 1 Hz)** | Âm tính | **100.0%** | 100.0% | N/A | **0.00** | **67.1 FPS** |
-| **Kịch bản 4: NASA #8 Ngọn lửa vi trọng lực (0g)** | Đối chứng | **100.0%** | 83.7% | 0.77s | 0.00 | **69.8 FPS** |
+Chạy `python -m unittest test_cctv` để kiểm tra logic. Dùng `python run_benchmark.py` cho bốn cảnh mô phỏng. Kết quả mô phỏng không đại diện cho độ chính xác trên camera thực.
 
-*Nhận xét:* Hệ thống đạt **Precision 100%** và **0 báo động giả/giờ** trên video đối kháng phức tạp nhờ sự phối hợp chặt chẽ giữa luật không gian màu, trừ nền GMM và phân tích phổ tần số FFT.
+Trong dashboard, chọn **Video của bạn**. Chế độ xem thử không tự gán nhãn. Để chấm điểm, chọn video âm tính hoặc nhập khoảng sự kiện đã xác nhận và chạy lại. Frame đầu là 1, tính cả hai đầu mút. Nếu chọn cả hai loại, chúng dùng chung khoảng thời gian. Điểm đo báo động chung cho lửa hoặc khói. Lịch sử mới nằm tại `outputs/reports/labelled_benchmark_history.csv`.
 
----
+Ví dụ CLI với nhãn sự kiện từ frame 61 đến 210 và một clip âm tính độc lập.
+
+```bash
+python app_demo.py --headless --video clip.mp4 --onset 61 --end 210
+python app_demo.py --headless --video negative.mp4 --is-negative
+```
+
+Giới hạn hiện tại gồm video có FPS biến thiên, khói trên nền trơn, cảnh thiếu sáng và cảnh có ánh cam mạnh. Bộ lọc ánh cam có thể bỏ sót lửa mờ. Cần kiểm tra trên camera khác trước khi đánh giá khả năng triển khai.
 
 ## 5. Cấu Trúc Thư Mục Dự Án
 

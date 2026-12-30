@@ -143,6 +143,9 @@ def save_uploaded_video(
     target_dir = DIR_NEGATIVE if neg_flag else DIR_POSITIVE
     sanitized_name = Path(filename).name.replace(" ", "_")
     target_path = target_dir / sanitized_name
+    if target_path.exists():
+        from uuid import uuid4
+        target_path = target_path.with_name(f"{target_path.stem}_{uuid4().hex[:10]}{target_path.suffix}")
 
     # Write file bytes
     if hasattr(file_bytes_or_buffer, "getbuffer"):

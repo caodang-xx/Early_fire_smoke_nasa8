@@ -7,6 +7,7 @@ Tech Stack: Python, OpenCV, NumPy, SciPy, PyWavelets, Streamlit
 """
 
 import os
+from tempfile import TemporaryDirectory
 import sys
 import time
 import json
@@ -29,9 +30,6 @@ from src.synthetic_generator import SyntheticFireSmokeGenerator
 from src.evaluator import VideoGroundTruth, FireSmokeEvaluator, BenchmarkMetricResult
 from src.data_loader import (
     ensure_upload_dirs,
-    infer_video_label,
-    is_negative_video,
-    move_uploaded_video,
     save_uploaded_video,
     list_existing_uploaded_videos,
     get_video_metadata,
@@ -97,14 +95,14 @@ with st.sidebar:
     uploaded_video_file = None
     selected_existing_video = None
     is_negative_scenario = False
-    auto_classify_uploaded = False
+    unlabelled_upload = False
 
     if scenario_choice.startswith("5."):
         ensure_upload_dirs()
         uploaded_video_file = st.file_uploader(
             "Tải video lên",
             type=["mp4", "avi", "mov", "mkv"],
-            help="Video được lưu vào data/uploaded_videos/ và chạy ngay sau khi tải lên.",
+            help="Xem thử dùng tệp tạm. Khi chấm điểm, video được lưu theo nhãn bạn chọn.",
         )
 
         existing_videos = list_existing_uploaded_videos()
@@ -118,38 +116,33 @@ with st.sidebar:
                 selected_existing_video = existing_videos[existing_options.index(chosen_label) - 1]
 
         target_name = ""
-        target_hint: Union[str, Path] = ""
         if uploaded_video_file is not None:
             target_name = uploaded_video_file.name
-            target_hint = uploaded_video_file.name
         elif selected_existing_video is not None:
             target_name = selected_existing_video["filename"]
-            target_hint = selected_existing_video["path"]
 
         if target_name:
-            inferred_neg = infer_video_label(target_hint)
             label_options = [
-                "Tự phân loại theo kết quả phát hiện",
+                "Chỉ xem kết quả (chưa có nhãn)",
                 "Có cháy / khói (Positive)",
                 "Không cháy / mẫu nhiễu (Negative)",
             ]
-            default_label_idx = 0 if inferred_neg is None else (2 if inferred_neg else 1)
             label_mode = st.radio(
                 "Phân loại video kiểm thử",
                 label_options,
-                index=default_label_idx,
+                index=0,
                 key=f"video_label_mode_{target_name}",
-                help="Tên file chung chung (như Screen Recording) sẽ tự phân loại dựa trên kết quả chạy thực tế thay vì ép mặc định là có cháy.",
+                help="Chỉ chấm điểm khi có nhãn do người xem xác nhận.",
             )
-            auto_classify_uploaded = (label_mode == label_options[0])
-            is_negative_scenario = (label_mode == label_options[2])
-
-            if auto_classify_uploaded:
-                st.info("Chế độ **Tự phân loại**: hệ thống quét toàn bộ video trước, nếu không có báo động cháy/khói sẽ tự xếp vào nhóm **Không cháy**.")
-            elif is_negative_scenario:
-                st.warning("Nhãn kiểm thử: video **không cháy** (mẫu nhiễu). Hệ thống sẽ đo tỷ lệ cảnh báo giả (FAR/giờ).")
-            else:
-                st.success("Nhãn kiểm thử: video **có cháy hoặc khói**. Hệ thống tự dò thời điểm bắt đầu và đo Precision, Recall, độ trễ.")
+            unlabelled_upload = label_mode == label_options[0]
+            is_negative_scenario = label_mode == label_options[2]
+            if label_mode == label_options[1]:
+                event_type = st.selectbox("Sự kiện cần đánh giá", ["Lửa", "Khói", "Cả hai"])
+                onset = st.number_input("Frame bắt đầu (đếm từ 1)", 1, value=1)
+                end = st.number_input("Frame cuối (0 nếu kéo dài tới hết video)", 0, value=0)
+                if end and end < onset:
+                    st.error("Frame cuối phải từ frame bắt đầu trở đi.")
+                    st.stop()
 
         # Tự chạy ngay khi có video mới được tải lên
         if uploaded_video_file is not None:
@@ -159,8 +152,8 @@ with st.sidebar:
                 st.session_state.is_running = True
 
     btn_run, btn_stop = st.columns([3, 2])
-    start_btn = btn_run.button("Khởi chạy", type="primary", width="stretch")
-    stop_btn = btn_stop.button("Dừng", width="stretch")
+    start_btn = btn_run.button("Khởi chạy", type="primary", use_container_width=True)
+    stop_btn = btn_stop.button("Dừng", use_container_width=True)
 
     if start_btn:
         st.session_state.is_running = True
@@ -178,7 +171,7 @@ with st.sidebar:
         freq_low = st.slider("Dải tần dưới (Hz)", 1.0, 5.0, 2.0, 0.5)
         freq_high = st.slider("Dải tần trên (Hz)", 6.0, 16.0, 10.0, 0.5)
         fer_thresh = st.slider("Ngưỡng tỷ lệ năng lượng FER", 0.15, 0.60, 0.32, 0.02)
-        fft_window = st.selectbox("Cửa sổ FFT (khung hình)", [32, 64, 128], index=1)
+        fft_window = st.selectbox("Cửa sổ FFT (số frame quy đổi ở 30 FPS)", [32, 64, 128], index=1)
 
     with st.expander("Khói (wavelet 2D)", expanded=False):
         wedr_thresh = st.slider("Ngưỡng suy giảm năng lượng cao tần (WEDR)", 0.10, 0.60, 0.25, 0.05)
@@ -188,7 +181,7 @@ with st.sidebar:
 
     with st.expander("Hợp nhất và cảnh báo", expanded=False):
         persist_window = st.slider("Cửa sổ trượt (khung hình, M)", 10, 60, 30, 5)
-        persist_min_hits = st.slider("Số lần xác nhận tối thiểu để báo động (K)", 5, 30, 12, 1)
+        persist_min_hits = st.slider("Số lần xác nhận tối thiểu để báo động (K)", 5, min(30, persist_window), min(12, persist_window), 1)
 
     with st.expander("Tốc độ hiển thị", expanded=False):
         delay_ms = st.slider(
@@ -229,7 +222,7 @@ with tab_live:
         m_fps.markdown(stat_html("Tốc độ xử lý", "–", "FPS"), unsafe_allow_html=True)
     with stat_cols[1]:
         m_lat = st.empty()
-        m_lat.markdown(stat_html("Độ trễ phát hiện", "–", hint="chưa có ứng viên"), unsafe_allow_html=True)
+        m_lat.markdown(stat_html("Thời gian xác nhận", "–", hint="chưa có ứng viên"), unsafe_allow_html=True)
     with stat_cols[2]:
         m_smoke = st.empty()
         m_smoke.markdown(stat_html("Khối khói xác nhận", "0", "khối"), unsafe_allow_html=True)
@@ -286,7 +279,7 @@ with tab_live:
             active_video_name = "Scenario 4: NASA Microgravity Flame (0g)"
 
         # Custom video file or synthetic stream
-        saved_uploaded_path: Optional[Path] = None
+        preview_dir = None
         if scenario_choice.startswith("5."):
             if uploaded_video_file is None and selected_existing_video is None:
                 st.warning("Vui lòng tải video lên hoặc chọn một video đã lưu trước khi khởi chạy.")
@@ -296,18 +289,24 @@ with tab_live:
             is_negative = is_negative_scenario
 
             if uploaded_video_file is not None:
-                saved_path, _ = save_uploaded_video(
-                    uploaded_video_file, uploaded_video_file.name, is_negative=is_negative
-                )
-                saved_uploaded_path = saved_path
-                active_video_name = uploaded_video_file.name
-                video_source_path = saved_path
+                active_video_name = Path(uploaded_video_file.name).name
+                if unlabelled_upload:
+                    preview_dir = TemporaryDirectory()
+                    video_source_path = Path(preview_dir.name) / ("preview" + Path(active_video_name).suffix)
+                    video_source_path.write_bytes(uploaded_video_file.getbuffer())
+                else:
+                    video_source_path, _ = save_uploaded_video(
+                        uploaded_video_file, active_video_name, is_negative=is_negative
+                    )
             else:
                 active_video_name = selected_existing_video["filename"]
                 video_source_path = Path(selected_existing_video["path"])
 
             cap = cv2.VideoCapture(str(video_source_path))
             if not cap.isOpened():
+                cap.release()
+                if preview_dir:
+                    preview_dir.cleanup()
                 st.error(f"Không thể mở file video: {video_source_path}")
                 st.session_state.is_running = False
                 st.stop()
@@ -334,12 +333,15 @@ with tab_live:
                     cap.release()
 
             frame_gen = custom_video_stream()
-            gt_info = VideoGroundTruth(
-                video_name=active_video_name,
-                has_fire=not is_negative,
-                has_smoke=not is_negative,
-                fps=source_fps
-            )
+            gt_info = None
+            if not unlabelled_upload:
+                fire = not is_negative and event_type != "Khói"
+                smoke = not is_negative and event_type != "Lửa"
+                gt_info = VideoGroundTruth(
+                    active_video_name, fire, smoke,
+                    onset if fire else None, (end or None) if fire else None,
+                    onset if smoke else None, (end or None) if smoke else None, source_fps,
+                )
         else:
             total_eval_frames = 300
             frame_gen, gt_info, is_neg_synth = generate_benchmark_scenario_stream(
@@ -363,6 +365,7 @@ with tab_live:
             fer_threshold=fer_thresh,
             nasa_microgravity_mode=nasa_mode
         )
+        fft_analyzer.configure_fps(source_fps)
         smoke_detector = SmokeWaveletDetector(
             block_size=32,
             wedr_threshold=wedr_thresh,
@@ -418,7 +421,8 @@ with tab_live:
                 # 5. Fusion Engine (100% of frames mathematically evaluated)
                 decision = fusion_engine.update(
                     frame_idx=frame_idx,
-                    timestamp_sec=float(frame_idx / source_fps),
+                    fps=source_fps,
+                    timestamp_sec=float((frame_idx - 1) / source_fps),
                     raw_bgr=prep.bgr,
                     fire_candidates=color_res.candidate_rois,
                     tracked_fire_rois=tracked_rois,
@@ -510,7 +514,7 @@ with tab_live:
                     cv2.rectangle(p1, (0, 0), (540, 24), banner_color, -1)
                     cv2.putText(p1, f"STATUS: [{decision.state.value}] | {scene_desc}", (10, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.45, BGR_INK, 1)
                     p1_rgb = cv2.cvtColor(p1, cv2.COLOR_BGR2RGB)
-                    placeholder_p1.image(p1_rgb, channels="RGB", width="stretch")
+                    placeholder_p1.image(p1_rgb, channels="RGB", use_container_width=True)
 
                     # Render Quadrant 2: Diagnostic Composite (Green = Motion, Red = Fire Color)
                     h, w = prep.motion_mask.shape[:2]
@@ -521,7 +525,7 @@ with tab_live:
                     cv2.rectangle(diag, (0, 0), (540, 24), BGR_BAR, -1)
                     cv2.putText(diag, "Motion (Green) + Fire Color (Red) -> Intersection (Amber)", (10, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.40, (0, 255, 255), 1)
                     diag_rgb = cv2.cvtColor(diag, cv2.COLOR_BGR2RGB)
-                    placeholder_p2.image(diag_rgb, channels="RGB", width="stretch")
+                    placeholder_p2.image(diag_rgb, channels="RGB", use_container_width=True)
 
                     # Render Quadrant 3: Smoke Wavelet Heatmap
                     gray_bgr = cv2.cvtColor(prep.gray, cv2.COLOR_GRAY2BGR)
@@ -535,7 +539,7 @@ with tab_live:
                     cv2.rectangle(p3, (0, 0), (540, 24), BGR_BAR, -1)
                     cv2.putText(p3, f"2D-DWT Smoke Decay: {smoke_res.verified_blocks_count} blocks (Avg WEDR: {smoke_res.avg_wedr:.2f})", (10, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.40, (255, 255, 0), 1)
                     p3_rgb = cv2.cvtColor(p3, cv2.COLOR_BGR2RGB)
-                    placeholder_p3.image(p3_rgb, channels="RGB", width="stretch")
+                    placeholder_p3.image(p3_rgb, channels="RGB", use_container_width=True)
 
                     # Render Quadrant 4: FFT Power Spectrum Plot
                     p4 = np.zeros((340, 540, 3), dtype=np.uint8)
@@ -577,7 +581,7 @@ with tab_live:
                         cv2.putText(p4, "Dang thu thap bo dem W=64 frames...", (mx_left + 60, my_top + 80), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (100, 100, 100), 1)
 
                     p4_rgb = cv2.cvtColor(p4, cv2.COLOR_BGR2RGB)
-                    placeholder_p4.image(p4_rgb, channels="RGB", width="stretch")
+                    placeholder_p4.image(p4_rgb, channels="RGB", use_container_width=True)
 
                     # Cập nhật thanh trạng thái và số liệu
                     if first_alarm_frame is not None and first_candidate_frame is not None:
@@ -590,7 +594,7 @@ with tab_live:
                         lat_val, lat_unit, lat_hint = "–", "", "chưa có ứng viên"
                     m_state.markdown(status_html(decision.state.value, decision.fusion_score), unsafe_allow_html=True)
                     m_fps.markdown(stat_html("Tốc độ xử lý", f"{avg_fps:.1f}", "FPS"), unsafe_allow_html=True)
-                    m_lat.markdown(stat_html("Độ trễ phát hiện", lat_val, lat_unit, lat_hint), unsafe_allow_html=True)
+                    m_lat.markdown(stat_html("Thời gian xác nhận", lat_val, lat_unit, lat_hint), unsafe_allow_html=True)
                     m_smoke.markdown(stat_html("Khối khói xác nhận", str(smoke_res.verified_blocks_count), "khối", f"WEDR trung bình {smoke_res.avg_wedr:.2f}"), unsafe_allow_html=True)
                     m_fa.markdown(stat_html("Cảnh báo giả", str(decision.false_alarm_count), "lần", tone="warn" if decision.false_alarm_count > 0 else ""), unsafe_allow_html=True)
 
@@ -611,6 +615,10 @@ with tab_live:
         finally:
             if hasattr(frame_gen, "close"):
                 frame_gen.close()
+            if scenario_choice.startswith("5."):
+                cap.release()
+            if preview_dir:
+                preview_dir.cleanup()
 
         total_time = max(1e-3, time.time() - start_t0)
         st.session_state.is_running = False
@@ -621,42 +629,22 @@ with tab_live:
             text=f"✅ Đã xử lý 100% video: Frame {total_eval_frames_done} / {total_eval_frames_done} ({total_eval_sec:.1f}s / {total_eval_sec:.1f}s) — Hoàn tất!"
         )
 
-        # 100% Automatic Benchmark Evaluation & Cumulative History Logging
-        if len(frame_predictions) > 0:
-            alarm_frames_total = sum(1 for _, a in frame_predictions if a)
-            cat_label_hist: Optional[str] = None
-            eval_is_negative = is_negative
-            if scenario_choice.startswith("5.") and auto_classify_uploaded:
-                eval_is_negative = (alarm_frames_total == 0)
-                if saved_uploaded_path is not None:
-                    move_uploaded_video(saved_uploaded_path, is_negative=eval_is_negative)
-                cat_label_hist = (
-                    "Không Cháy (Tự phân loại)" if eval_is_negative else "Có Cháy / Khói (Tự phân loại)"
-                )
-
-            false_alarm_events_eval = (
-                sum(
-                    1
-                    for k_idx, (_, a) in enumerate(frame_predictions)
-                    if a and (k_idx == 0 or not frame_predictions[k_idx - 1][1])
-                )
-                if eval_is_negative
-                else 0
-            )
-
+        st.session_state.latest_uploaded_metrics = None
+        if gt_info is None:
+            st.info(f"Chưa chấm điểm. Có {sum(bool(a) for _, a in frame_predictions)} frame báo động. Chọn nhãn rồi chạy lại để đánh giá.")
+        elif gt_info.has_any_threat and not any(gt_info.is_threat_active(i) for i, _ in frame_predictions):
+            st.warning("Không có frame thuộc sự kiện đã gán nhãn trong phần video đã đọc.")
+        elif frame_predictions:
             evaluator = FireSmokeEvaluator()
             bench_result = evaluator.evaluate_uploaded_video(
                 video_name=active_video_name,
                 frame_predictions=frame_predictions,
-                first_candidate_frame=first_candidate_frame,
-                is_negative=eval_is_negative,
-                fps=source_fps,
+                ground_truth=gt_info,
                 processing_time_sec=total_time,
-                false_alarm_events=false_alarm_events_eval,
                 detected_fire_frames=detected_fire_frames,
                 detected_smoke_frames=detected_smoke_frames,
             )
-            evaluator.append_uploaded_benchmark_history(bench_result, category_label=cat_label_hist)
+            evaluator.append_uploaded_benchmark_history(bench_result)
             st.session_state.latest_uploaded_metrics = bench_result
             st.toast(f"✅ Đã ghi nhận Benchmark cho: {active_video_name}", icon="🎯")
 
@@ -673,14 +661,14 @@ with tab_live:
         section_head("Kết quả benchmark của video vừa chạy", f"{lm.scenario_name} — {det_summary}")
         bench_cols = st.columns(4)
         with bench_cols[0]:
-            st.metric("1. Frame Precision (%)", f"{lm.precision:.1f}%", help="TP / (TP + FP)")
+            st.metric("1. Frame Precision (%)", f"{lm.precision:.1f}%" if lm.alarm_frames else "N/A", help="TP / (TP + FP)")
         with bench_cols[1]:
-            st.metric("2. Frame Recall (%)", f"{lm.recall:.1f}%", help="TP / (TP + FN) từ mốc candidate onset")
+            st.metric("2. Frame Recall (%)", f"{lm.recall:.1f}%" if lm.ground_truth_threat else "N/A", help="TP / (TP + FN) theo khoảng sự kiện đã gán nhãn")
         with bench_cols[2]:
             lat_txt = f"{lm.time_to_detect_sec:.2f}s" if lm.time_to_detect_sec is not None else "N/A"
             st.metric("3. Thời Gian Báo Động (s)", lat_txt, help="Khoảng thời gian từ lúc xuất hiện đối tượng tới khi ALARM kích hoạt")
         with bench_cols[3]:
-            st.metric("4. Cảnh Báo Giả (FAR/h)", f"{lm.far_per_hour:.2f}/h", delta=f"{lm.false_alarm_count} sự kiện", delta_color="inverse", help="Số cảnh báo sai tính trung bình mỗi giờ")
+            st.metric("4. Cảnh Báo Giả (FAR/h)", f"{lm.far_per_hour:.2f}/h" if not lm.ground_truth_threat else "N/A", delta=None if lm.ground_truth_threat else f"{lm.false_alarm_count} sự kiện", delta_color="inverse", help="Số cảnh báo sai tính trung bình mỗi giờ")
 
 
 # =============================================================================
@@ -766,14 +754,14 @@ with tab_benchmark:
         
         col_m1, col_m2, col_m3, col_m4 = st.columns(4)
         with col_m1:
-            st.metric("1. Frame Precision (%)", f"{lm.precision:.1f}%", help="TP / (TP + FP) trên toàn bộ khung hình hoạt động")
+            st.metric("1. Frame Precision (%)", f"{lm.precision:.1f}%" if lm.alarm_frames else "N/A", help="TP / (TP + FP) trên toàn bộ khung hình hoạt động")
         with col_m2:
-            st.metric("2. Frame Recall (%)", f"{lm.recall:.1f}%", help="TP / (TP + FN) tính từ thời điểm ngọn lửa/khói xuất hiện (onset)")
+            st.metric("2. Frame Recall (%)", f"{lm.recall:.1f}%" if lm.ground_truth_threat else "N/A", help="TP / (TP + FN) tính từ thời điểm ngọn lửa/khói xuất hiện (onset)")
         with col_m3:
             lat_txt = f"{lm.time_to_detect_sec:.2f}s" if lm.time_to_detect_sec is not None else "N/A"
             st.metric("3. Độ Trễ Phát Hiện (Latency)", lat_txt, help="Khoảng thời gian từ lúc xuất hiện đối tượng tới khi ALARM kích hoạt")
         with col_m4:
-            st.metric("4. Cảnh Báo Giả (FAR/h)", f"{lm.far_per_hour:.2f}/h", delta=f"{lm.false_alarm_count} sự kiện", delta_color="inverse", help="Số cảnh báo sai tính trung bình trên mỗi giờ")
+            st.metric("4. Cảnh Báo Giả (FAR/h)", f"{lm.far_per_hour:.2f}/h" if not lm.ground_truth_threat else "N/A", delta=None if lm.ground_truth_threat else f"{lm.false_alarm_count} sự kiện", delta_color="inverse", help="Số cảnh báo sai tính trung bình trên mỗi giờ")
 
         with st.expander("🔍 Chi Tiết Ma Trận Nhầm Lẫn (Confusion Matrix & Frames)", expanded=False):
             detail_data = {
@@ -790,17 +778,17 @@ with tab_benchmark:
             }
             st.table(pd.DataFrame(detail_data))
     else:
-        st.info("💡 **100% Tự Động:** Hãy chọn **'5. Tải lên video tùy chọn'** ở thanh bên trái và bấm `Upload` video bất kỳ. Hệ thống sẽ tự động phân tích và hiển thị trực tiếp 4 chỉ số benchmark tại đây!")
+        st.info("Chọn video, xác nhận nhãn và chạy lại để xem điểm. Video chưa gán nhãn chỉ hiển thị kết quả phát hiện.")
 
     # Section 2: Cumulative Benchmark Table for Uploaded Videos
     st.write("---")
     st.subheader("Lịch sử các lần chạy")
-    st.caption("Bảng tự động nối thêm hàng mới sau mỗi video bạn upload và chạy.")
-    uploaded_history_path = Path("outputs/reports/uploaded_benchmark_history.csv")
+    st.caption("Chỉ lưu kết quả đã có nhãn. Các mốc được tính theo frame, bắt đầu từ 1.")
+    uploaded_history_path = Path("outputs/reports/labelled_benchmark_history.csv")
     if uploaded_history_path.exists():
         try:
             df_up_history = pd.read_csv(uploaded_history_path)
-            st.dataframe(df_up_history, width="stretch")
+            st.dataframe(df_up_history, use_container_width=True)
             
             h_col1, h_col2 = st.columns([1.5, 4])
             with h_col1:
@@ -808,12 +796,12 @@ with tab_benchmark:
                 st.download_button(
                     "📥 Tải Về File CSV Lịch Sử",
                     csv_bytes,
-                    "uploaded_benchmark_history.csv",
+                    "labelled_benchmark_history.csv",
                     "text/csv",
-                    width="stretch"
+                    use_container_width=True
                 )
             with h_col2:
-                if st.button("🗑️ Xóa Lịch Sử Đã Lưu", help="Xóa nội dung file uploaded_benchmark_history.csv"):
+                if st.button("🗑️ Xóa Lịch Sử Đã Lưu", help="Xóa nội dung file labelled_benchmark_history.csv"):
                     uploaded_history_path.unlink(missing_ok=True)
                     st.success("Đã xóa lịch sử benchmark video tải lên.")
                     st.rerun()
@@ -834,7 +822,7 @@ with tab_benchmark:
         df_bench = pd.read_csv(report_csv_path)
         if "scenario" not in df_bench.columns and "scenario_name" in df_bench.columns:
             df_bench["scenario"] = df_bench["scenario_name"]
-        st.dataframe(df_bench, width="stretch")
+        st.dataframe(df_bench, use_container_width=True)
 
         st.subheader("Biểu đồ so sánh")
         b_col1, b_col2, b_col3 = st.columns(3)
@@ -881,7 +869,7 @@ with tab_snapshots:
             st.write(f"Tìm thấy **{len(snapshot_files)}** ảnh chụp sự kiện cảnh báo:")
         with c_del:
             if len(snapshot_files) > 0:
-                if st.button("🗑️ Xóa sạch Thư viện Snapshot", width="stretch"):
+                if st.button("🗑️ Xóa sạch Thư viện Snapshot", use_container_width=True):
                     for sf in snapshot_files:
                         try:
                             sf.unlink()
@@ -900,7 +888,7 @@ with tab_snapshots:
                     if idx < len(snapshot_files):
                         img_p = snapshot_files[idx]
                         with row_cols[j]:
-                            st.image(str(img_p), caption=snapshot_caption(img_p), width="stretch")
+                            st.image(str(img_p), caption=snapshot_caption(img_p), use_container_width=True)
         else:
             st.info("Chưa có ảnh chụp cảnh báo nào trong thư mục `outputs/alerts/`.")
     else:
@@ -924,7 +912,7 @@ with tab_extensions:
         """)
         evac_map_path = Path("outputs/reports/dynamic_evacuation_map.png")
         if evac_map_path.exists():
-            st.image(str(evac_map_path), caption="Sơ đồ thoát hiểm thích nghi tự động khi có cháy", width="stretch")
+            st.image(str(evac_map_path), caption="Sơ đồ thoát hiểm thích nghi tự động khi có cháy", use_container_width=True)
         else:
             st.warning("Chưa có ảnh sơ đồ thoát hiểm `dynamic_evacuation_map.png`. Hãy chạy lại benchmark để sinh ảnh.")
 

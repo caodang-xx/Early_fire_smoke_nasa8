@@ -65,7 +65,7 @@ def generate_benchmark_scenario_stream(
             video_name="scenario_1g_fire",
             has_fire=True,
             has_smoke=False,
-            fire_start_frame=60,
+            fire_start_frame=61,
             fps=fps,
         )
 
@@ -102,7 +102,7 @@ def generate_benchmark_scenario_stream(
             video_name="scenario_smoke",
             has_fire=False,
             has_smoke=True,
-            smoke_start_frame=60,
+            smoke_start_frame=61,
             fps=fps,
         )
 
@@ -160,7 +160,7 @@ def generate_benchmark_scenario_stream(
             video_name="scenario_nasa_microgravity",
             has_fire=True,
             has_smoke=False,
-            fire_start_frame=60,
+            fire_start_frame=61,
             fps=fps,
         )
 
