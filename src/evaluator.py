@@ -119,7 +119,7 @@ class FireSmokeEvaluator:
             is_gt_active = ground_truth.is_threat_active(frame_idx)
 
             if is_alarm:
-                if first_alarm_frame is None:
+                if is_gt_active and first_alarm_frame is None:
                     first_alarm_frame = frame_idx
 
                 if is_gt_active:
@@ -187,120 +187,33 @@ class FireSmokeEvaluator:
         self,
         video_name: str,
         frame_predictions: List[Tuple[int, bool]],
-        first_candidate_frame: Optional[int] = None,
-        is_negative: bool = False,
-        fps: float = 30.0,
+        ground_truth: VideoGroundTruth,
         processing_time_sec: float = 1.0,
-        false_alarm_events: int = 0,
         detected_fire_frames: int = 0,
         detected_smoke_frames: int = 0,
     ) -> BenchmarkMetricResult:
-        """
-        Evaluate an uploaded video with 100% automatic onset and ground truth inference.
-
-        Args:
-            video_name: Identifier or filename of uploaded video.
-            frame_predictions: List of tuples (frame_idx, is_alarm_active).
-            first_candidate_frame: Exact frame where spatial fire/smoke candidate first appeared.
-            is_negative: True if non-fire scenario, False if fire/smoke scenario.
-            fps: Video playback framerate.
-            processing_time_sec: Wall-clock execution time.
-            false_alarm_events: Number of false alarm transitions on non-fire video.
-
-        Returns:
-            BenchmarkMetricResult instance.
-        """
-        total_frames = len(frame_predictions)
-        first_alarm_frame: Optional[int] = None
-        tp, fp, tn, fn = 0, 0, 0, 0
-        alarm_frames = sum(1 for _, a in frame_predictions if a)
-
-        # Find first alarm frame
-        for f_idx, is_alarm in frame_predictions:
-            if is_alarm:
-                first_alarm_frame = f_idx
-                break
-
-        if is_negative:
-            # Negative scenario: Ground truth has NO fire/smoke in any frame
-            for f_idx, is_alarm in frame_predictions:
-                if is_alarm:
-                    fp += 1
-                else:
-                    tn += 1
-            precision = 100.0 if fp == 0 else 0.0
-            recall = 100.0  # Perfect rejection of non-threat frames
-            f1 = 100.0 if fp == 0 else 0.0
-            time_to_detect = None
-            has_threat = False
-        else:
-            # Positive scenario: Threat is active from first_candidate_frame onwards
-            has_threat = True
-            onset_frame = first_candidate_frame if first_candidate_frame is not None else 1
-
-            for f_idx, is_alarm in frame_predictions:
-                is_active = f_idx >= onset_frame
-                if is_alarm:
-                    if is_active:
-                        tp += 1
-                    else:
-                        fp += 1
-                else:
-                    if is_active:
-                        fn += 1
-                    else:
-                        tn += 1
-
-            denom_prec = tp + fp
-            precision = (float(tp / denom_prec) * 100.0) if denom_prec > 0 else (100.0 if fp == 0 else 0.0)
-
-            denom_rec = tp + fn
-            recall = (float(tp / denom_rec) * 100.0) if denom_rec > 0 else 0.0
-
-            f1 = (
-                (2.0 * precision * recall / (precision + recall))
-                if (precision + recall) > 0
-                else 0.0
-            )
-
-            # Measure latency as time from candidate appearance to alert
-            if first_alarm_frame is not None and onset_frame is not None:
-                delta_frames = max(0, first_alarm_frame - onset_frame)
-                time_to_detect = float(delta_frames / max(fps, 1.0))
-            else:
-                time_to_detect = None
-
-        duration_sec = float(total_frames / max(fps, 1.0))
-        duration_hours = duration_sec / 3600.0
-        far_per_hour = float(false_alarm_events / duration_hours) if (is_negative and duration_hours > 0) else 0.0
-        avg_fps = float(total_frames / max(processing_time_sec, 1e-4))
-
-        return BenchmarkMetricResult(
-            scenario_name=video_name,
-            total_frames=total_frames,
-            duration_sec=duration_sec,
-            ground_truth_threat=has_threat,
-            true_positives=tp,
-            false_positives=fp,
-            true_negatives=tn,
-            false_negatives=fn,
-            precision=precision,
-            recall=recall,
-            f1_score=f1,
-            time_to_detect_sec=time_to_detect,
-            false_alarm_count=false_alarm_events,
-            far_per_hour=far_per_hour,
-            avg_fps=avg_fps,
-            detected_threat=(alarm_frames > 0),
-            alarm_frames=alarm_frames,
-            detected_fire_frames=detected_fire_frames,
-            detected_smoke_frames=detected_smoke_frames,
-        )
+        """Score only against independent labels, using inclusive frame indices."""
+        if not frame_predictions:
+            raise ValueError("No decoded frames")
+        if ground_truth.has_any_threat and not any(
+            ground_truth.is_threat_active(i) for i, _ in frame_predictions
+        ):
+            raise ValueError("No labelled event within decoded frames")
+        events = sum(
+            alarm and (k == 0 or not frame_predictions[k - 1][1])
+            for k, (_, alarm) in enumerate(frame_predictions)
+        ) if not ground_truth.has_any_threat else 0
+        result = self.evaluate_sequence(video_name, frame_predictions, ground_truth, events, processing_time_sec)
+        result.alarm_frames = sum(int(a) for _, a in frame_predictions)
+        result.detected_threat = result.alarm_frames > 0
+        result.detected_fire_frames = detected_fire_frames
+        result.detected_smoke_frames = detected_smoke_frames
+        return result
 
     def append_uploaded_benchmark_history(
         self,
         result: BenchmarkMetricResult,
-        filename: str = "uploaded_benchmark_history.csv",
+        filename: str = "labelled_benchmark_history.csv",
         category_label: Optional[str] = None,
     ) -> Path:
         """
@@ -323,12 +236,12 @@ class FireSmokeEvaluator:
             "category": cat_text,
             "total_frames": result.total_frames,
             "duration_sec": round(result.duration_sec, 2),
-            "precision": f"{result.precision:.1f}%",
-            "recall": f"{result.recall:.1f}%",
-            "f1_score": f"{result.f1_score:.1f}%",
+            "precision": f"{result.precision:.1f}%" if result.alarm_frames else "N/A",
+            "recall": f"{result.recall:.1f}%" if result.ground_truth_threat else "N/A",
+            "f1_score": f"{result.f1_score:.1f}%" if result.ground_truth_threat else "N/A",
             "time_to_detect_sec": f"{result.time_to_detect_sec:.2f}s" if result.time_to_detect_sec is not None else "N/A",
-            "false_alarms": result.false_alarm_count,
-            "far_per_hour": f"{result.far_per_hour:.2f}",
+            "false_alarms": result.false_alarm_count if not result.ground_truth_threat else "N/A",
+            "far_per_hour": f"{result.far_per_hour:.2f}" if not result.ground_truth_threat else "N/A",
             "avg_fps": f"{result.avg_fps:.1f}",
         }
 

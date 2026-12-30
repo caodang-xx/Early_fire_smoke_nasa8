@@ -22,7 +22,7 @@ import cv2
 import numpy as np
 
 from src.data_loader import ensure_upload_dirs, is_negative_video
-from src.evaluator import FireSmokeEvaluator
+from src.evaluator import FireSmokeEvaluator, VideoGroundTruth
 from src.fire_color_segmenter import FireCandidateROI, FireColorSegmenter
 from src.fire_flicker_fft import TemporalFFTFlickerAnalyzer, TrackedFireROI
 from src.fusion_and_alert import AlertState, FireSmokeFusionEngine, FrameDecision
@@ -367,6 +367,8 @@ def run_pipeline(
     headless: bool = False,
     max_frames: Optional[int] = None,
     save_video_path: Optional[str] = None,
+    onset: Optional[int] = None,
+    end: Optional[int] = None,
 ) -> None:
     """Run real-time fire & smoke detection pipeline with dashboard visualization."""
     print("================================================================================")
@@ -393,14 +395,6 @@ def run_pipeline(
         source_fps = 30.0
         video_name = "synthetic_nasa8_demo"
     else:
-        # Automatically infer negative scenario if not explicitly specified via CLI
-        if not is_negative:
-            is_negative = is_negative_video(video_source)
-            if is_negative:
-                print(f"[INFO] Auto-detected HARD NEGATIVE scenario from path/filename: {video_source}")
-            else:
-                print(f"[INFO] Auto-detected POSITIVE (Fire/Smoke) scenario: {video_source}")
-
         cap = cv2.VideoCapture(video_source)
         if not cap.isOpened():
             raise IOError(f"Failed to open video source: {video_source}")
@@ -426,6 +420,7 @@ def run_pipeline(
 
         frame_stream = file_frame_generator()
 
+    fft_analyzer.configure_fps(source_fps)
     # Video Writer setup if requested
     writer = None
     if save_video_path is not None:
@@ -548,27 +543,21 @@ def run_pipeline(
     print(f"Total Time: {total_time:.2f} seconds (Average Effective FPS: {processed_count / total_time:.1f})")
     print(f"Final State: {decision.state.value}")
 
-    # Automatic 4-Metric Benchmark Calculation & Cumulative Logging
-    if len(frame_predictions) > 0:
+    if frame_predictions and (is_negative or onset is not None):
+        gt = VideoGroundTruth(video_name, not is_negative, False, onset, end, fps=source_fps)
         evaluator = FireSmokeEvaluator()
         bench_result = evaluator.evaluate_uploaded_video(
-            video_name=video_name,
-            frame_predictions=frame_predictions,
-            first_candidate_frame=first_candidate_frame,
-            is_negative=is_negative,
-            fps=source_fps,
-            processing_time_sec=total_time,
-            false_alarm_events=fusion_engine.false_alarm_count,
+            video_name, frame_predictions, gt, processing_time_sec=total_time
         )
         history_csv_path = evaluator.append_uploaded_benchmark_history(bench_result)
 
         lat_display = f"{bench_result.time_to_detect_sec:.2f}s" if bench_result.time_to_detect_sec is not None else "N/A"
         print("--------------------------------------------------------------------------------")
-        print("100% AUTOMATIC BENCHMARK EVALUATION METRICS (NO MANUAL ONSET REQUIRED):")
+        print("LABELLED VIDEO METRICS:")
         print("--------------------------------------------------------------------------------")
         print(f"1. Frame-Level Precision       : {bench_result.precision:.1f}%")
         print(f"2. Frame-Level Recall          : {bench_result.recall:.1f}%")
-        print(f"3. Time-to-Detect (Latency)    : {lat_display} (First candidate: frame #{first_candidate_frame})")
+        print(f"3. Time-to-Detect (Latency)    : {lat_display}")
         print(f"4. False Alarm Rate (FAR)      : {bench_result.far_per_hour:.2f} alarms/hour (Events: {bench_result.false_alarm_count})")
         print(f"Cumulative History Appended to : {history_csv_path}")
 
@@ -588,7 +577,13 @@ def main() -> None:
     parser.add_argument("--max-frames", type=int, default=None, help="Maximum number of frames to execute")
     parser.add_argument("--save-video", type=str, default=None, help="Path to save output dashboard MP4 video")
 
+    parser.add_argument("--onset", type=int, help="First labelled threat frame (1-based)")
+    parser.add_argument("--end", type=int, help="Last labelled threat frame (inclusive)")
     args = parser.parse_args()
+    if args.onset is not None and (args.is_negative or args.onset < 1):
+        parser.error("Invalid onset or conflicting negative label")
+    if args.end is not None and (args.onset is None or args.end < args.onset):
+        parser.error("Expected --onset <= --end")
 
     # Default to synthetic-demo if no video source is supplied
     if args.video is None and not args.synthetic_demo:
@@ -602,6 +597,7 @@ def main() -> None:
         headless=args.headless,
         max_frames=args.max_frames,
         save_video_path=args.save_video,
+        onset=args.onset, end=args.end,
     )
 
 

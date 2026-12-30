@@ -38,6 +38,8 @@ class FireCandidateROI(NamedTuple):
     mean_v: float
     centroid: Tuple[float, float]
     contour: np.ndarray
+    motion_ratio: float = 0.0
+    color_ratio: float = 0.0
 
 
 @dataclass
@@ -318,6 +320,9 @@ class FireColorSegmenter:
         # 5. Connected Component Analysis & ROI Candidate Extraction
         # ======================================================================
         contours, _ = cv2.findContours(candidate_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        # Under a scene-wide amber cast, hue alone also selects lit background.
+        warm_pixels = cv2.countNonZero(cv2.inRange(hsv, (0, 60, 60), (30, 255, 255)))
+        warm_scene = warm_pixels > 0.65 * V.size
         raw_candidates: List[FireCandidateROI] = []
         pixel_radiance: List[float] = []
 
@@ -342,6 +347,11 @@ class FireColorSegmenter:
                 v_p95 = mean_v
                 s_p90 = 0.0
 
+            if warm_scene:
+                # Require a local bright, less saturated core in this ambiguous scene.
+                core_px = np.count_nonzero(roi_mask & (roi_v >= 240) & (roi_s <= 130))
+                if core_px < max(4, area * 0.01):
+                    continue
             if v_p95 < 205.0 and s_p90 < 130.0:
                 continue
 
@@ -368,6 +378,13 @@ class FireColorSegmenter:
             pixel_radiance.append(v_p95 + 0.35 * s_p90)
 
         candidates = self._merge_and_filter_candidates(raw_candidates, pixel_radiance)
+        for idx, roi in enumerate(candidates):
+            box = np.s_[roi.y:roi.y + roi.h, roi.x:roi.x + roi.w]
+            colored = color_mask[box] > 0
+            moving = 0.0
+            if motion_mask is not None and motion_mask.size:
+                moving = np.count_nonzero(colored & (motion_mask[box] > 0)) / max(1, colored.sum())
+            candidates[idx] = roi._replace(motion_ratio=float(moving), color_ratio=float(colored.mean()))
         candidates.sort(key=lambda c: c.area, reverse=True)
 
         return FireSegmentationResult(

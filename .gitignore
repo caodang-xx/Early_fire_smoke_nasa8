@@ -8,4 +8,5 @@ outputs/debug_frame50.jpg
 outputs/demo_dashboard.mp4
 outputs/alerts/
 outputs/snapshots/
-# data/uploaded_videos/
+data/uploaded_videos/
+outputs/reports/labelled_benchmark_history.csv

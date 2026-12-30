@@ -206,9 +206,9 @@ class TemporalFFTFlickerAnalyzer:
         power_spectrum = np.abs(fft_vals) ** 2
 
         # 4. Flicker Energy Ratio (FER) in [freq_low_hz, freq_high_hz]
-        band_mask = (freqs >= self.freq_low_hz) & (freqs <= self.freq_high_hz)
         total_ac_mask = (freqs >= 0.5) & (freqs <= min(12.0, (fps / 2.0) - 0.5))
 
+        band_mask = total_ac_mask & (freqs >= self.freq_low_hz) & (freqs <= self.freq_high_hz)
         band_power = float(np.sum(power_spectrum[band_mask])) if np.any(band_mask) else 0.0
         total_ac_power = float(np.sum(power_spectrum[total_ac_mask])) if np.any(total_ac_mask) else 0.0
 
@@ -336,6 +336,12 @@ class TemporalFFTFlickerAnalyzer:
         inter = float((ix2 - ix1) * (iy2 - iy1))
         union = float(w1 * h1 + w2 * h2 - inter)
         return inter / max(union, 1.0)
+
+    def configure_fps(self, fps: float) -> None:
+        """Scale the reference 30 FPS window once, before processing a stream."""
+        if self.tracked_rois or not np.isfinite(fps) or fps <= 0:
+            raise ValueError("Expected a fresh tracker and positive FPS")
+        self.window_size = max(16, round(self.window_size * fps / 30.0))
 
     def update(
         self,

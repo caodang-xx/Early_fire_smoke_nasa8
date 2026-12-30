@@ -153,13 +153,17 @@ class FireSmokeFusionEngine:
             Tuple of (fire_score, smoke_score, fusion_score, fire_verified, smoke_verified).
         """
         # --- Fire Branch ---
-        color_score = min(1.0, len(fire_candidates) * 0.4)
-        motion_score = 1.0 if len(fire_candidates) > 0 else 0.0
+        # Score the strongest individual region, independent of candidate count.
+        best = max(fire_candidates, key=lambda c: (
+            self.w_fire_color * c.color_ratio + self.w_fire_motion * c.motion_ratio
+        ), default=None)
+        color_score = best.color_ratio if best else 0.0
+        motion_score = best.motion_ratio if best else 0.0
 
         max_fer = 0.0
         fire_verified = False
         for track in tracked_fire_rois:
-            if getattr(track, "is_secondary_reflection", False):
+            if track.disappeared_frames or getattr(track, "is_secondary_reflection", False):
                 continue
             if track.last_fft is not None:
                 # Only actively flickering tracks with real dynamic oscillation contribute
@@ -239,6 +243,7 @@ class FireSmokeFusionEngine:
             smoke_result=smoke_result,
             video_name=v_name,
             fps=fps,
+            timestamp_sec=timestamp_sec,
         )
 
     def process_frame(
@@ -250,6 +255,7 @@ class FireSmokeFusionEngine:
         smoke_result: SmokeDetectionResult,
         video_name: str = "stream",
         fps: float = 30.0,
+        timestamp_sec: Optional[float] = None,
     ) -> FrameDecision:
         """
         Evaluate single-frame detections, update FSM temporal queue, and issue snapshot alerts.
@@ -268,7 +274,8 @@ class FireSmokeFusionEngine:
         """
         self.total_processed_frames += 1
         self.fps = max(fps, 1.0)
-        timestamp_sec = float(frame_idx / self.fps)
+        if timestamp_sec is None:
+            timestamp_sec = float(frame_idx / self.fps)
 
         # 1. Compute multi-cue scores
         fire_score, smoke_score, fusion_score, fire_verified, smoke_verified = self.compute_multi_cue_scores(
@@ -311,7 +318,7 @@ class FireSmokeFusionEngine:
         # Filter active verified ROIs for snapshot annotation (excluding secondary reflections)
         active_fire_verified = [
             t for t in tracked_fire_rois
-            if (t.last_fft is not None and t.last_fft.is_flickering and not getattr(t, "is_secondary_reflection", False))
+            if (not t.disappeared_frames and t.last_fft is not None and t.last_fft.is_flickering and not getattr(t, "is_secondary_reflection", False))
         ]
         active_smoke_rois = smoke_result.smoke_rois
 
