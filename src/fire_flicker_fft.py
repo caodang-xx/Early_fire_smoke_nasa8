@@ -111,6 +111,7 @@ class TemporalFFTFlickerAnalyzer:
                     cfg_fft = raw_cfg.get("fire_fft", {}) if raw_cfg else {}
 
         self.window_size: int = int(window_size if window_size is not None else cfg_fft.get("window_size", 64))
+        self._reference_window = self.window_size
         self.freq_low_hz: float = float(freq_low_hz if freq_low_hz is not None else cfg_fft.get("freq_low_hz", 2.0))
         self.freq_high_hz: float = float(freq_high_hz if freq_high_hz is not None else cfg_fft.get("freq_high_hz", 10.0))
         self.fer_threshold: float = float(fer_threshold if fer_threshold is not None else cfg_fft.get("fer_threshold", 0.42))
@@ -338,10 +339,10 @@ class TemporalFFTFlickerAnalyzer:
         return inter / max(union, 1.0)
 
     def configure_fps(self, fps: float) -> None:
-        """Scale the reference 30 FPS window once, before processing a stream."""
+        """Keep the reference sample count at low FPS to avoid noisy short FFTs."""
         if self.tracked_rois or not np.isfinite(fps) or fps <= 0:
             raise ValueError("Expected a fresh tracker and positive FPS")
-        self.window_size = max(16, round(self.window_size * fps / 30.0))
+        self.window_size = max(self._reference_window, round(self._reference_window * fps / 30.0))
 
     def update(
         self,

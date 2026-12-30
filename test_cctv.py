@@ -6,7 +6,7 @@ import numpy as np
 
 from src.evaluator import FireSmokeEvaluator, VideoGroundTruth
 from src.fire_flicker_fft import TemporalFFTFlickerAnalyzer
-from src.fusion_and_alert import FireSmokeFusionEngine
+from src.fusion_and_alert import AlertState, FireSmokeFusionEngine
 
 
 class CCTVTests(unittest.TestCase):
@@ -36,7 +36,11 @@ class CCTVTests(unittest.TestCase):
     def test_frequency_band_is_subset(self):
         t = TemporalFFTFlickerAnalyzer(window_size=64, freq_high_hz=16)
         t.configure_fps(15)
-        self.assertEqual(t.window_size, 32)
+        self.assertEqual(t.window_size, 64)
+        t.configure_fps(60)
+        self.assertEqual(t.window_size, 128)
+        t.configure_fps(30)
+        self.assertEqual(t.window_size, 64)
         for fps in (10, 15, 25, 30, 60):
             signal = 100 + 10 * np.sin(np.arange(64) * 2 * np.pi * 0.47)
             self.assertTrue(0 <= t.compute_fft_metrics(signal, fps).fer_score <= 1)
@@ -56,3 +60,18 @@ class CCTVTests(unittest.TestCase):
         m = self.evaluator.evaluate_uploaded_video("clip", pred, gt)
         self.assertEqual((m.false_alarm_count, m.false_positives), (2, 3))
         self.assertIsNone(m.time_to_detect_sec)
+
+    def test_dropout_requires_active_alarm_region_and_recent_evidence(self):
+        candidate = SimpleNamespace(color_ratio=0.5, motion_ratio=0.0)
+        self.engine.current_state = AlertState.ALARM
+        self.engine._last_verified_frame = 10
+        for frame in range(11, 31):
+            decision = self.engine.update(frame, fps=10, fire_candidates=[candidate])
+            self.assertEqual(decision.state, AlertState.ALARM)
+        self.assertNotEqual(self.engine.update(31, fps=10, fire_candidates=[candidate]).state, AlertState.ALARM)
+        self.engine._last_verified_frame = 32
+        self.assertNotEqual(self.engine.update(33, fire_candidates=[candidate]).state, AlertState.ALARM)
+        self.engine.current_state = AlertState.ALARM
+        self.assertNotEqual(self.engine.update(34).state, AlertState.ALARM)
+        self.engine.reset()
+        self.assertIsNone(self.engine._last_verified_frame)

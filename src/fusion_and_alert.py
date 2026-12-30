@@ -128,6 +128,7 @@ class FireSmokeFusionEngine:
         # State machine
         self.current_state: AlertState = AlertState.NORMAL
         self.hit_queue: deque = deque(maxlen=self.persistence_window)
+        self._last_verified_frame = None
         self.last_snapshot_time: float = -999.0
         self.total_processed_frames: int = 0
         self.fps: float = 30.0
@@ -136,6 +137,7 @@ class FireSmokeFusionEngine:
         """Reset state machine, sliding queues, and counters."""
         self.current_state = AlertState.NORMAL
         self.hit_queue.clear()
+        self._last_verified_frame = None
         self.last_snapshot_time = -999.0
         self.total_processed_frames = 0
         self.false_alarm_count = 0
@@ -298,9 +300,17 @@ class FireSmokeFusionEngine:
         has_candidate = (len(fire_candidates) > 0 and fire_score >= 0.35) or smoke_result.has_smoke or (fusion_score > 0.30)
 
         # Alarm Hysteresis: once an alarm is established, hold state while threat is ongoing
+        if has_verified_threat:
+            self._last_verified_frame = frame_idx
         if prev_state == AlertState.ALARM:
             alarm_hold_thresh = max(4, self.persistence_min_hits // 3)
-            still_active_alarm = (hits_in_window >= alarm_hold_thresh) and has_candidate
+            # Bridge short FFT dropouts only while a fire region remains visible.
+            recent_threat = (
+                self._last_verified_frame is not None
+                and 0 <= frame_idx - self._last_verified_frame <= 2 * self.fps
+                and bool(fire_candidates)
+            )
+            still_active_alarm = recent_threat or (hits_in_window >= alarm_hold_thresh and has_candidate)
         else:
             still_active_alarm = False
 
